@@ -1,0 +1,80 @@
+name: Update YouTube IP Lists
+
+on:
+  schedule:
+    - cron: '0 0 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  ASNS: "AS15169 AS36040 AS43515"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repo
+        uses: actions/checkout@v4
+
+      - name: Install Tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y whois aggregate python3-pip
+          pip3 install aggregate6 --break-system-packages
+
+      - name: Generate and Aggregate Lists
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          TMP=$(mktemp -d)
+          trap 'rm -rf "$TMP"' EXIT
+
+          for ASN in $ASNS; do
+            echo "Fetching $ASN ..."
+
+            timeout 120 whois -h whois.radb.net \
+              -- "-i origin $ASN" > "$TMP/$ASN.txt"
+
+            grep -Eq '^route6?:' "$TMP/$ASN.txt"
+          done
+
+          # IPv4
+          awk '/^route:/ {print $2}' "$TMP"/AS*.txt \
+            | sort -u \
+            | aggregate \
+            > "$TMP/ipv4.txt"
+
+          # IPv6
+          awk '/^route6:/ {print $2}' "$TMP"/AS*.txt \
+            | sort -u \
+            | aggregate6 \
+            > "$TMP/ipv6.txt"
+
+          # Prevent empty lists
+          test -s "$TMP/ipv4.txt"
+          test -s "$TMP/ipv6.txt"
+
+          mv "$TMP/ipv4.txt" youtube_ipv4.txt
+          mv "$TMP/ipv6.txt" youtube_ipv6.txt
+
+          echo "IPv4: $(wc -l < youtube_ipv4.txt)"
+          echo "IPv6: $(wc -l < youtube_ipv6.txt)"
+
+      - name: Commit and Push
+        run: |
+          git config --local user.email "action@github.com"
+          git config --local user.name "GitHub Action"
+
+          git add youtube_ipv4.txt youtube_ipv6.txt
+
+          if git diff --cached --quiet; then
+            echo "No changes"
+            exit 0
+          fi
+
+          git commit -m "Update YouTube IPv4 and IPv6 lists"
+          git push
